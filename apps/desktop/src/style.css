@@ -1,0 +1,67 @@
+:root {
+	color-scheme: light;
+	font-family: "Source Sans 3", "Segoe UI", sans-serif;
+	color: #24313b;
+	background: #f5f7fa;
+}
+
+body {
+	margin: 0;
+}
+
+main {
+	max-width: 52rem;
+	margin: auto;
+	padding: clamp(1.5rem, 6vw, 4rem);
+}
+
+header {
+	display: flex;
+	align-items: center;
+	gap: 0.8rem;
+	padding-bottom: 1.4rem;
+	border-bottom: 1px solid #bac8d0;
+}
+
+.mark {
+	width: 1.2rem;
+	height: 0.8rem;
+	border-block: 0.27rem solid #396c84;
+	transform: skewY(-18deg);
+}
+
+h1,
+h2,
+p {
+	margin: 0;
+}
+
+h1 {
+	font-size: 1.15rem;
+	font-weight: 650;
+}
+
+section {
+	padding-block: clamp(2.8rem, 9vw, 7rem);
+}
+
+h2 {
+	font-size: 1rem;
+	font-weight: 550;
+	color: #486576;
+}
+
+output {
+	display: block;
+	margin-block: 0.55rem 1.2rem;
+	font-size: clamp(2.3rem, 7vw, 4.8rem);
+	font-weight: 620;
+	letter-spacing: -0.045em;
+	line-height: 1.15;
+	overflow-wrap: anywhere;
+}
+
+p {
+	color: #4a5d68;
+	line-height: 1.55;
+}

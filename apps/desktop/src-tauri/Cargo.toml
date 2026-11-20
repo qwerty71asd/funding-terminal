@@ -1,0 +1,17 @@
+[package]
+name = "funding-terminal-desktop"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+funding-core = { path = "../../../crates/funding-core" }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]

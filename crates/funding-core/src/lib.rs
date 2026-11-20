@@ -1,5 +1,12 @@
 #![forbid(unsafe_code)]
 
+mod units;
+
+pub use units::{HourlyRatePct, PeriodRatePct, UsdtAmount};
+
+/// UTC instant at a financial or storage boundary.
+pub type UtcInstant = chrono::DateTime<chrono::Utc>;
+
 /// Execution environment supported by the terminal.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TradingMode {

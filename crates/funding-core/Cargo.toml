@@ -1,5 +1,9 @@
 [package]
 name = "funding-core"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2021"
 publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+rust_decimal = { version = "1", default-features = false }

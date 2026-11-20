@@ -1,12 +1,12 @@
 # Funding Terminal
 
-Windows-терминал для межбиржевого funding arbitrage. Bootstrap открывает окно, которое запрашивает режим у Rust-ядра и показывает **Paper**. Отправка ордеров отключена. Ключи, аккаунт биржи и подписка для запуска не требуются.
+Windows-терминал для межбиржевого funding arbitrage. В v0.1 можно открыть приложение в режиме **Paper**, дать имя локальному профилю и продолжить с тем же именем при следующем запуске. Ключи и аккаунт биржи для этого не требуются.
 
-[Состояние и приёмка](docs/PROJECT_STATUS.md) · [Продукт](docs/PRODUCT_SPEC.md) · [План v0.1–v1.0](docs/ROADMAP.md) · [История изменений](CHANGELOG.md)
+[Руководство пользователя](docs/USER_GUIDE.md) · [Версии и пошаговая приёмка](docs/CUSTOMER_ROADMAP.md) · [План разработки](docs/ROADMAP.md) · [Проверки и состояние сборки](docs/PROJECT_STATUS.md) · [История изменений](CHANGELOG.md)
 
 ## Запуск на Windows
 
-Для разработки нужны Rust stable с MSVC, компоненты C++ Build Tools и Windows SDK, WebView2 Runtime, Node.js и npm. Версии, на которых проверен bootstrap, указаны в [статусе](docs/PROJECT_STATUS.md). [Требования Tauri 2 для Windows](https://v2.tauri.app/start/prerequisites/#windows)
+Для разработки нужны Rust stable с MSVC, компоненты C++ Build Tools и Windows SDK, WebView2 Runtime, Node.js и npm. Версии сборочного окружения указаны в [статусе](docs/PROJECT_STATUS.md). [Требования Tauri 2 для Windows](https://v2.tauri.app/start/prerequisites/#windows)
 
 В PowerShell из корня проекта запускается режим разработки с локальным Vite и окном Tauri.
 

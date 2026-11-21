@@ -11,7 +11,10 @@ import { promisify } from 'node:util';
 // This function runs in the test page before the production bundle loads.
 function testPage() {
   let configured = false;
+  let keyChecks = 0;
   let attempts = 0;
+  let saves = 0;
+  const marker = 'qa-' + crypto.randomUUID();
   let last = null;
   const now = Date.now();
   const snapshot = {
@@ -25,11 +28,22 @@ function testPage() {
     ],
   };
   window.__TAURI_INTERNALS__ = {
-    async invoke(command) {
+    async invoke(command, args) {
+      // The desktop command returns on a later task, after the pending state is rendered.
+      await new Promise(resolve => setTimeout(resolve, 5));
       switch (command) {
         case 'trading_mode': return 'paper';
         case 'profile_name': return 'QA';
-        case 'hookscreener_key_configured': return configured;
+        case 'hookscreener_key_configured':
+          keyChecks++;
+          return configured;
+        case 'save_hookscreener_key': {
+          saves++;
+          if (args?.key !== marker + saves) throw Error('wrong key passed to the native command');
+          if (saves === 1) throw 'Synthetic save failure ' + args.key;
+          configured = true;
+          return;
+        }
         case 'funding_snapshot':
           return last && { ...last, stale: Date.now() - now >= 30000 };
         case 'refresh_funding':
@@ -44,7 +58,26 @@ function testPage() {
     },
   };
   const button = (label) => [...document.querySelectorAll('button')].find(el => el.textContent.trim() === label && !el.disabled);
+  const click = (label) => {
+    const target = button(label);
+    if (!target) throw Error('Button unavailable: ' + label);
+    target.click();
+  };
   const visible = (label) => document.body.innerText.includes(label);
+  const passwordField = () => document.querySelector('input[type="password"]');
+  const enterKey = (value) => {
+    const input = passwordField();
+    if (!input || input.value) throw Error('expected an empty masked field');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  const assertSecretCleared = () => {
+    if ([...document.querySelectorAll('input')].some(el => el.value.includes(marker))
+      || document.body.innerText.includes(marker) || document.body.innerHTML.includes(marker)
+      || [localStorage, sessionStorage].some(store => JSON.stringify(store).includes(marker))) {
+      throw Error('secret retained after editing ended');
+    }
+  };
   const waitFor = async (condition, label) => {
     for (let i = 0; i < 200; i++) {
       if (condition()) return;
@@ -54,18 +87,46 @@ function testPage() {
   };
   window.addEventListener('load', async () => {
     try {
-      await waitFor(() => visible('Ключ не настроен') && button('Проверить ключ'), 'missing-key state');
+      await waitFor(() => visible('Ключ не настроен') && button('Добавить ключ'), 'missing-key state');
       if (attempts !== 0 || visible('QA-BTC')) throw Error('unexpected market data on launch');
-      configured = true;
-      button('Проверить ключ').click();
-      await waitFor(() => button('Обновить ставки'), 'rediscover configured key');
-      button('Обновить ставки').click();
+      const startupChecks = keyChecks;
+      click('Проверить ключ');
+      await waitFor(() => keyChecks > startupChecks && button('Добавить ключ'), 'local key recheck unavailable');
+      click('Добавить ключ');
+      await waitFor(passwordField, 'key form unavailable');
+      enterKey(marker + '1');
+      await waitFor(() => button('Сохранить ключ'), 'key submit unavailable');
+      click('Сохранить ключ');
+      await waitFor(() => saves === 1 && visible('Не удалось сохранить ключ'), 'storage failure not reported');
+      if (configured || button('Обновить ставки')) throw Error('failed save enabled refresh');
+      assertSecretCleared();
+      enterKey(marker + '2');
+      await waitFor(() => button('Сохранить ключ'), 'retry unavailable');
+      click('Сохранить ключ');
+      await waitFor(() => visible('Ключ сохранён.') && button('Заменить ключ') && button('Обновить ставки'), 'saved key not recognized');
+      assertSecretCleared();
+      click('Заменить ключ');
+      await waitFor(passwordField, 'replacement form unavailable');
+      enterKey(marker + '-cancel');
+      click('Отмена');
+      await waitFor(() => !passwordField(), 'cancel kept form open');
+      if (saves !== 2 || !configured) throw Error('cancel changed saved key');
+      assertSecretCleared();
+      click('Заменить ключ');
+      await waitFor(passwordField, 'replacement form unavailable after cancel');
+      enterKey(marker + '3');
+      await waitFor(() => button('Сохранить ключ'), 'replacement submit unavailable');
+      click('Сохранить ключ');
+      await waitFor(() => !passwordField() && saves === 3 && button('Обновить ставки'), 'replacement did not finish');
+      assertSecretCleared();
+      if (attempts !== 0) throw Error('credential editing consumed a provider request');
+      click('Обновить ставки');
       await waitFor(() => visible('QA-BTC') && visible('-0,00375') && visible('UTC'), 'rate or UTC missing');
       for (const label of ['%/ч', '0,001', 'Устарела', 'Мои связки · 0']) {
         if (!visible(label)) throw Error('Missing: ' + label);
       }
       await waitFor(() => button('Обновить ставки'), 'manual refresh unavailable');
-      button('Обновить ставки').click();
+      click('Обновить ставки');
       await waitFor(() => visible('Учебный отказ источника') && visible('Показан предыдущий снимок.'), 'previous-snapshot warning missing');
       if (!visible('QA-BTC') || attempts !== 2) throw Error('last good snapshot or request count changed');
       await new Promise(resolve => setTimeout(resolve, 31000));
@@ -91,14 +152,26 @@ const server = createServer((request, response) => {
 const profile = await mkdtemp(path.join(tmpdir(), 'funding-window-'));
 try {
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
-  const edge = path.join(process.env['ProgramFiles(x86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe');
-  const { stdout } = await promisify(execFile)(edge, [
+  const browserArgs = [
     '--headless', '--disable-gpu', '--disable-background-networking', '--no-first-run',
-    '--user-data-dir=' + profile, '--dump-dom', '--virtual-time-budget=50000',
+    '--dump-dom', '--virtual-time-budget=50000',
     'http://127.0.0.1:' + server.address().port + '/',
-  ], { windowsHide: true, timeout: 30000 });
+  ];
+  const browserOptions = { windowsHide: true, timeout: 30000 };
+  const run = promisify(execFile);
+  const edge = path.join(process.env['ProgramFiles(x86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe');
+  const launch = (exe, name) => run(exe, ['--user-data-dir=' + path.join(profile, name), ...browserArgs], browserOptions);
+  let { stdout } = await launch(edge, 'edge');
+  // Some Edge installations exit without a DOM. Chrome supports the same headless flags.
+  if (!stdout.trim()) {
+    const chrome = path.join(process.env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe');
+    ({ stdout } = await launch(chrome, 'chrome'));
+    console.log('Browser: Chrome');
+  } else {
+    console.log('Browser: Edge');
+  }
   assert.equal(stdout.match(/<body[^>]*data-qa-result="([^"]+)"/)?.[1], 'pass', 'Funding window scenario');
-  console.log('PASS: missing key, key recheck, manual refresh, rates, previous snapshot after failed refresh');
+  console.log('PASS: missing key, masked input, failed save, retry, cancel, replace, manual refresh, stale data, previous snapshot after failed refresh');
 } finally {
   server.close();
   if (path.dirname(path.resolve(profile)) === path.resolve(tmpdir()) && path.basename(profile).startsWith('funding-window-')) {

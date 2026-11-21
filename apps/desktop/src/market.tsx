@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 
 type RateRow = {
 	coin: string;
@@ -89,34 +89,60 @@ function RateTable({ snapshot }: { snapshot: Snapshot }) {
 	);
 }
 
-function KeyInstructions() {
-	return (
-		<details>
-			<summary>Как настроить ключ</summary>
-			<ol>
-				<li>
-					Откройте «Диспетчер учётных данных» в меню «Пуск» и выберите «Учётные
-					данные Windows».
-				</li>
-				<li>
-					Добавьте общие учётные данные. В поле адреса укажите{" "}
-					<code>FundingTerminal/HookScreener</code>, в имени пользователя —
-					HookScreener, в пароле — свой ключ API HookScreener.
-				</li>
-				<li>Сохраните запись и нажмите «Проверить ключ» в терминале.</li>
-			</ol>
-		</details>
-	);
-}
-
 export function MarketPanel() {
 	const [configured, setConfigured] = useState<boolean | null>(null);
-	const [busy, setBusy] = useState<"check" | "refresh" | null>("check");
+	const [busy, setBusy] = useState<"check" | "refresh" | "save" | null>(
+		"check",
+	);
+	const [editingKey, setEditingKey] = useState(false);
+	const [keySaved, setKeySaved] = useState(false);
+	const [saveError, setSaveError] = useState(false);
+	const keyInput = useRef<HTMLInputElement>(null);
+	const keyTrigger = useRef<HTMLButtonElement>(null);
+	const restoreKeyFocus = useRef(false);
 	const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
 	const [checkError, setCheckError] = useState("");
 	const [refreshError, setRefreshError] = useState("");
 	const [clockError, setClockError] = useState(false);
 	const hasSnapshot = snapshot !== null;
+
+	useEffect(() => {
+		if (editingKey) keyInput.current?.focus();
+		else if (restoreKeyFocus.current) {
+			keyTrigger.current?.focus();
+			restoreKeyFocus.current = false;
+		}
+	}, [editingKey]);
+
+	function closeKeyForm() {
+		if (keyInput.current) keyInput.current.value = "";
+		restoreKeyFocus.current = true;
+		setEditingKey(false);
+		setSaveError(false);
+	}
+
+	async function saveKey(event: FormEvent<HTMLFormElement>) {
+		event.preventDefault();
+		const input = keyInput.current;
+		if (!input?.value || busy) return;
+		setBusy("save");
+		setSaveError(false);
+		try {
+			const write = invoke<void>("save_hookscreener_key", { key: input.value });
+			input.value = "";
+			await write;
+			setConfigured(true);
+			setCheckError("");
+			setKeySaved(true);
+			closeKeyForm();
+		} catch {
+			input.value = "";
+			setSaveError(true);
+			input.focus();
+		} finally {
+			setBusy(null);
+		}
+	}
 
 	useEffect(() => {
 		let active = true;
@@ -215,17 +241,82 @@ export function MarketPanel() {
 										: "Состояние ключа неизвестно"}
 						</p>
 					</div>
-					{configured ? (
-						<button type="button" disabled={busy !== null} onClick={refresh}>
-							{busy === "refresh" ? "Получаем ставки…" : "Обновить ставки"}
-						</button>
-					) : (
-						<button type="button" disabled={busy !== null} onClick={checkKey}>
-							Проверить ключ
-						</button>
-					)}
+					<div className="controls">
+						{!editingKey && (
+							<button
+								type="button"
+								ref={keyTrigger}
+								disabled={busy !== null}
+								onClick={() => {
+									setKeySaved(false);
+									setEditingKey(true);
+								}}
+							>
+								{configured ? "Заменить ключ" : "Добавить ключ"}
+							</button>
+						)}
+						{configured ? (
+							<button
+								type="button"
+								disabled={editingKey || busy !== null}
+								onClick={refresh}
+							>
+								{busy === "refresh" ? "Получаем ставки…" : "Обновить ставки"}
+							</button>
+						) : (
+							<button
+								type="button"
+								disabled={editingKey || busy !== null}
+								onClick={checkKey}
+							>
+								Проверить ключ
+							</button>
+						)}
+					</div>
 				</div>
-				{configured !== true && <KeyInstructions />}
+				{editingKey && (
+					<form autoComplete="off" onSubmit={saveKey}>
+						<label htmlFor="hookscreener-key">Ключ API HookScreener</label>
+						<div className="controls">
+							<input
+								id="hookscreener-key"
+								ref={keyInput}
+								type="password"
+								autoComplete="off"
+								spellCheck={false}
+								autoCapitalize="none"
+								readOnly={busy === "save"}
+								required
+								aria-describedby="key-storage"
+							/>
+							<button type="submit" disabled={busy !== null}>
+								{busy === "save" ? "Сохраняем…" : "Сохранить ключ"}
+							</button>
+							<button
+								type="button"
+								disabled={busy !== null}
+								onClick={closeKeyForm}
+							>
+								Отмена
+							</button>
+						</div>
+						<p id="key-storage">
+							Ключ сохраняется в защищённом хранилище текущего пользователя
+							Windows.
+						</p>
+						{saveError && (
+							<p role="alert">
+								Не удалось сохранить ключ. Проверьте значение и повторите
+								попытку.
+							</p>
+						)}
+					</form>
+				)}
+				{keySaved && (
+					<p className="feedback" role="status">
+						Ключ сохранён.
+					</p>
+				)}
 				{checkError && <p role="alert">{checkError}</p>}
 				{refreshError && (
 					<p role="alert">

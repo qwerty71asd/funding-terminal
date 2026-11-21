@@ -10,6 +10,7 @@ use std::{
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
+use zeroize::Zeroizing;
 
 pub const CREDENTIAL_TARGET: &str = "FundingTerminal/HookScreener";
 
@@ -34,7 +35,7 @@ impl fmt::Display for SourceError {
         let message = match self {
             Self::NoKey => "Ключ HookScreener не настроен.",
             Self::CredentialStore => "Не удалось открыть Диспетчер учётных данных Windows.",
-            Self::InvalidKey => "Проверьте формат ключа HookScreener в Диспетчере учётных данных.",
+            Self::InvalidKey => "Проверьте формат и длину ключа HookScreener.",
             Self::AccessDenied => "HookScreener отклонил доступ. Проверьте ключ и его тариф.",
             Self::QuotaStore => "Не удалось проверить лимит запросов в локальном хранилище.",
             Self::Wait { seconds } => return write!(f, "Следующая попытка через {seconds} с."),
@@ -65,16 +66,44 @@ pub fn key_configured() -> Result<bool, SourceError> {
 }
 
 #[cfg(windows)]
+fn validate_key(key: &str) -> Result<(), SourceError> {
+    if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(SourceError::InvalidKey);
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn store_key(entry: &keyring::Entry, key: &str) -> Result<(), SourceError> {
+    validate_key(key)?;
+    entry.set_password(key).map_err(|error| match error {
+        keyring::Error::TooLong(_, _) => SourceError::InvalidKey,
+        _ => SourceError::CredentialStore,
+    })
+}
+
+/// Writes to the same named credential that the rates client already reads.
+/// Storing a key does not perform authentication or consume a provider request.
+#[cfg(windows)]
+pub fn save_key(key: String) -> Result<(), SourceError> {
+    let key = Zeroizing::new(key);
+    store_key(&credential()?, &key)
+}
+
+#[cfg(not(windows))]
+pub fn save_key(key: String) -> Result<(), SourceError> {
+    drop(Zeroizing::new(key));
+    Err(SourceError::CredentialStore)
+}
+
+#[cfg(windows)]
 fn read_key() -> Result<HeaderValue, SourceError> {
-    use zeroize::Zeroizing;
     let password = Zeroizing::new(credential()?.get_password().map_err(|e| match e {
         keyring::Error::NoEntry => SourceError::NoKey,
         keyring::Error::BadEncoding(_) => SourceError::InvalidKey,
         _ => SourceError::CredentialStore,
     })?);
-    if password.is_empty() || !password.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(SourceError::InvalidKey);
-    }
+    validate_key(&password)?;
     let mut key = HeaderValue::from_str(&password).map_err(|_| SourceError::InvalidKey)?;
     key.set_sensitive(true);
     Ok(key)
@@ -143,6 +172,56 @@ fn refresh_once(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[cfg(windows)]
+    #[test]
+    fn invalid_keys_cannot_be_saved_or_used_as_headers() {
+        for key in ["", " marker", "marker\n", "a\tb", "a\0b", "ключ"] {
+            assert_eq!(validate_key(key), Err(SourceError::InvalidKey));
+        }
+        assert_eq!(validate_key("qa-key_1+2="), Ok(()));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "uses an isolated entry in the current Windows Credential Manager"]
+    fn windows_vault_preserves_and_replaces_existing_key() {
+        let unique = tempfile::Builder::new()
+            .prefix("funding-qa-")
+            .tempdir()
+            .unwrap();
+        let target = format!(
+            "FundingTerminal/Test/{}",
+            unique.path().file_name().unwrap().to_str().unwrap()
+        );
+        let open =
+            || keyring::Entry::new_with_target(&target, "FundingTerminal", "HookScreener").unwrap();
+        let entry = open();
+        assert!(matches!(entry.get_password(), Err(keyring::Error::NoEntry)));
+        entry.set_password("synthetic-legacy").unwrap();
+        struct Cleanup(keyring::Entry);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = self.0.delete_credential();
+            }
+        }
+        let cleanup = Cleanup(entry);
+        assert_eq!(
+            store_key(&cleanup.0, "invalid key"),
+            Err(SourceError::InvalidKey)
+        );
+        assert!(open().get_password().unwrap() == "synthetic-legacy");
+        store_key(&cleanup.0, "synthetic-replacement").unwrap();
+        assert!(open().get_password().unwrap() == "synthetic-replacement");
+        cleanup.0.delete_credential().unwrap();
+        store_key(&cleanup.0, "synthetic-first-key").unwrap();
+        assert!(open().get_password().unwrap() == "synthetic-first-key");
+        drop(cleanup);
+        assert!(matches!(
+            open().get_attributes(),
+            Err(keyring::Error::NoEntry)
+        ));
+    }
 
     fn valid() -> Result<transport::Response, SourceError> {
         Ok(transport::Response::Rates(

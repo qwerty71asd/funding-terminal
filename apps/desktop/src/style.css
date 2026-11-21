@@ -173,17 +173,9 @@ button:focus-visible {
 	margin-block-end: 0.35rem;
 }
 
-.market details {
-	color: #365466;
-	margin-block: 0.7rem;
-	line-height: 1.55;
-}
-
-.market summary {
-	cursor: pointer;
-}
-.market code {
-	overflow-wrap: anywhere;
+#key-storage {
+	margin-block-start: 0.4rem;
+	font-size: 0.875rem;
 }
 .snapshot-stamp {
 	margin-block-start: 1rem;

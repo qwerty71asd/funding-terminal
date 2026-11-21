@@ -67,6 +67,14 @@ pub(super) async fn hookscreener_key_configured() -> Result<bool, String> {
 }
 
 #[tauri::command]
+pub(super) async fn save_hookscreener_key(key: String) -> Result<(), String> {
+    async_runtime::spawn_blocking(move || funding_hookscreener::save_key(key))
+        .await
+        .map_err(|_| "Не удалось сохранить ключ в хранилище Windows.".to_owned())?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub(super) async fn refresh_funding(
     app: AppHandle,
     cache: State<'_, MarketCache>,

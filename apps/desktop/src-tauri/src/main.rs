@@ -95,6 +95,7 @@ fn main() {
             profile_name,
             save_profile_name,
             market::hookscreener_key_configured,
+            market::save_hookscreener_key,
             market::refresh_funding,
             market::funding_snapshot
         ])

@@ -4,6 +4,7 @@ fn main() {
         "profile_name",
         "save_profile_name",
         "hookscreener_key_configured",
+        "save_hookscreener_key",
         "refresh_funding",
         "funding_snapshot",
     ]);

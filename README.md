@@ -22,7 +22,7 @@ npm.cmd run tauri -- dev
 npm.cmd run tauri -- build --no-bundle -- --locked
 ```
 
-Готовый файл — `apps/desktop/src-tauri/target/release/funding-terminal-desktop.exe` относительно корня. Для запуска на машине с WebView2 Runtime установка инструментов разработки не требуется.
+Путь к проверенной сборке указан в [отчёте версии](docs/PROJECT_STATUS.md). При обычной локальной сборке готовый файл — `apps/desktop/src-tauri/target/release/funding-terminal-desktop.exe` относительно корня. Для запуска на машине с WebView2 Runtime установка инструментов разработки не требуется.
 
 ## Проверка изменений
 

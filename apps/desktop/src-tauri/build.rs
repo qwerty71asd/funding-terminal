@@ -3,6 +3,9 @@ fn main() {
         "trading_mode",
         "profile_name",
         "save_profile_name",
+        "hookscreener_key_configured",
+        "refresh_funding",
+        "funding_snapshot",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(manifest))
         .expect("failed to prepare desktop application");

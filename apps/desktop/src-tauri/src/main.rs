@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod market;
+
 use std::{env, path::PathBuf};
 
 use funding_core::TradingMode;
@@ -14,8 +16,8 @@ enum Session {
 
 type DesktopProfile = async_runtime::Mutex<Session>;
 
-fn database_path(app: &AppHandle) -> Result<PathBuf, ProfileError> {
-    let root = match env::var_os("FUNDING_TERMINAL_DATA_DIR") {
+fn data_directory(app: &AppHandle) -> Result<PathBuf, ProfileError> {
+    match env::var_os("FUNDING_TERMINAL_DATA_DIR") {
         Some(dir) => {
             let path = PathBuf::from(dir);
             if !path.is_absolute() {
@@ -31,14 +33,13 @@ fn database_path(app: &AppHandle) -> Result<PathBuf, ProfileError> {
                     return Err(ProfileError::Open);
                 }
             }
-            path
+            Ok(path)
         }
         None => app
             .path()
             .app_local_data_dir()
-            .map_err(|_| ProfileError::Open)?,
-    };
-    Ok(root.join("paper").join("profile.sqlite3"))
+            .map_err(|_| ProfileError::Open),
+    }
 }
 
 #[tauri::command]
@@ -50,7 +51,10 @@ fn trading_mode() -> &'static str {
 async fn profile_name(app: AppHandle, state: State<'_, DesktopProfile>) -> Result<String, String> {
     let mut session = state.lock().await;
     if matches!(*session, Session::Unopened) {
-        let path = database_path(&app).map_err(|error| error.to_string())?;
+        let path = data_directory(&app)
+            .map_err(|error| error.to_string())?
+            .join("paper")
+            .join("profile.sqlite3");
         let store = ProfileStore::open(path)
             .await
             .map_err(|error| error.to_string())?;
@@ -85,10 +89,14 @@ async fn save_profile_name(
 fn main() {
     tauri::Builder::default()
         .manage(DesktopProfile::new(Session::Unopened))
+        .manage(market::MarketCache::default())
         .invoke_handler(tauri::generate_handler![
             trading_mode,
             profile_name,
-            save_profile_name
+            save_profile_name,
+            market::hookscreener_key_configured,
+            market::refresh_funding,
+            market::funding_snapshot
         ])
         .build(tauri::generate_context!())
         .expect("failed to build Funding Terminal")

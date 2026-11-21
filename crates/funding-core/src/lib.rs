@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod market;
 mod units;
 
 pub use units::{HourlyRatePct, PeriodRatePct, UsdtAmount};

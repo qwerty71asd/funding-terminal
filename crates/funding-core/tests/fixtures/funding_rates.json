@@ -1,0 +1,23 @@
+{
+  "plan": "PRO",
+  "delay_s": 60,
+  "data_freshness_ts": 1795168770000,
+  "rates": [
+    {
+      "coin": "BTC",
+      "venue": "bybit_futures",
+      "rate_1h_pct": -0.00125,
+      "interval_h": 8,
+      "next_funding_ts": 1795190400000,
+      "updated_ts": 1795168770000
+    },
+    {
+      "coin": "BTC",
+      "venue": "okx_futures",
+      "rate_1h_pct": 0.00275,
+      "interval_h": 4,
+      "next_funding_ts": 1795176000000,
+      "updated_ts": 1795168770000
+    }
+  ]
+}

@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { type FormEvent, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { MarketPanel } from "./market";
 import "./style.css";
 
 type Startup =
@@ -106,7 +107,7 @@ function App() {
 			<header>
 				<span className="mark" aria-hidden="true" />
 				<h1>Funding Terminal</h1>
-				<span className="version">v0.1</span>
+				<span className="version">v0.2</span>
 			</header>
 			<div className="workspace">
 				<section aria-labelledby="mode-heading">
@@ -128,6 +129,9 @@ function App() {
 					</section>
 				)}
 			</div>
+			{(startup.status === "ready" || startup.status === "unavailable") && (
+				<MarketPanel />
+			)}
 		</main>
 	);
 }

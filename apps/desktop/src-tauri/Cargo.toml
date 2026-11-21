@@ -1,6 +1,6 @@
 [package]
 name = "funding-terminal-desktop"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 publish = false
 
@@ -12,7 +12,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 funding-core = { path = "../../../crates/funding-core" }
+funding-hookscreener = { path = "../../../crates/hookscreener" }
 funding-storage = { path = "../../../crates/funding-storage" }
+serde = { version = "1", features = ["derive"] }
 
 [features]
 custom-protocol = ["tauri/custom-protocol"]

@@ -1,0 +1,19 @@
+[package]
+name = "funding-hookscreener"
+version = "0.2.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+funding-core = { path = "../funding-core" }
+httpdate = "1"
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+tokio = { version = "1", features = ["rt"] }
+zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", default-features = false, features = ["windows-native"] }
+
+[dev-dependencies]
+tempfile = "3"

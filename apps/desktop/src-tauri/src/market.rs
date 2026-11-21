@@ -1,0 +1,124 @@
+use funding_core::{UtcInstant, market::FundingSnapshot};
+use serde::Serialize;
+use std::time::SystemTime;
+use tauri::{AppHandle, State, async_runtime};
+
+/// Held only for this application session. A failed refresh keeps the last good response.
+pub(super) type MarketCache = async_runtime::Mutex<Option<FundingSnapshot>>;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct RateView {
+    coin: String,
+    venue: String,
+    hourly_pct: String,
+    interval_hours: u32,
+    next_funding_ms: i64,
+    updated_ms: i64,
+    stale: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct SnapshotView {
+    plan: String,
+    delay_seconds: u32,
+    freshness_ms: i64,
+    stale: bool,
+    rejected_rows: usize,
+    rates: Vec<RateView>,
+    candidate_count: usize,
+}
+
+impl SnapshotView {
+    fn from_snapshot(snapshot: &FundingSnapshot, now: UtcInstant) -> Self {
+        let rates = snapshot
+            .rates
+            .iter()
+            .map(|rate| RateView {
+                coin: rate.coin.clone(),
+                venue: rate.venue.clone(),
+                hourly_pct: rate.rate_1h_pct.to_string(),
+                interval_hours: rate.interval_h,
+                next_funding_ms: rate.next_funding.timestamp_millis(),
+                updated_ms: rate.updated_at.timestamp_millis(),
+                stale: snapshot.rate_is_stale(rate, now),
+            })
+            .collect();
+        Self {
+            plan: snapshot.plan.clone(),
+            delay_seconds: snapshot.delay_s,
+            freshness_ms: snapshot.data_freshness.timestamp_millis(),
+            stale: snapshot.is_stale(now),
+            rejected_rows: snapshot.rejected_rows,
+            rates,
+            // v0.2 has no account catalog or verified instrument bindings yet.
+            candidate_count: snapshot.candidates(&[], &[], now).len(),
+        }
+    }
+}
+
+#[tauri::command]
+pub(super) async fn hookscreener_key_configured() -> Result<bool, String> {
+    async_runtime::spawn_blocking(funding_hookscreener::key_configured)
+        .await
+        .map_err(|_| "Не удалось проверить хранилище учётных данных.".to_owned())?
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+pub(super) async fn refresh_funding(
+    app: AppHandle,
+    cache: State<'_, MarketCache>,
+) -> Result<SnapshotView, String> {
+    let quota_path = super::data_directory(&app)
+        .map_err(|error| error.to_string())?
+        .join("hookscreener-quota.sqlite3");
+    let mut cache = cache.lock().await;
+    let snapshot = funding_hookscreener::refresh(quota_path)
+        .await
+        .map_err(|error| error.to_string())?;
+    let view = SnapshotView::from_snapshot(&snapshot, SystemTime::now().into());
+    *cache = Some(snapshot);
+    Ok(view)
+}
+
+/// Re-evaluate freshness using the local clock without consuming a provider request.
+#[tauri::command]
+pub(super) async fn funding_snapshot(
+    cache: State<'_, MarketCache>,
+) -> Result<Option<SnapshotView>, String> {
+    Ok(cache
+        .lock()
+        .await
+        .as_ref()
+        .map(|snapshot| SnapshotView::from_snapshot(snapshot, SystemTime::now().into())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use funding_core::market::parse_funding_snapshot;
+
+    #[test]
+    fn desktop_views_keep_decimal_rates_and_age_the_saved_snapshot() {
+        let snapshot = parse_funding_snapshot(include_bytes!(
+            "../../../../crates/funding-core/tests/fixtures/funding_rates.json"
+        ))
+        .unwrap();
+        let now = UtcInstant::from_timestamp_millis(1_795_168_800_000).unwrap();
+        let fresh = SnapshotView::from_snapshot(&snapshot, now);
+        assert_eq!(fresh.plan, "PRO");
+        assert_eq!(fresh.rates.len(), 2);
+        assert_eq!(fresh.rates[0].hourly_pct, "-0.00125");
+        assert_eq!(fresh.rates[1].hourly_pct, "0.00275");
+        assert_eq!(fresh.rates[0].next_funding_ms, 1_795_190_400_000);
+        assert_eq!(fresh.rates[1].next_funding_ms, 1_795_176_000_000);
+        assert_eq!(fresh.candidate_count, 0);
+        assert!(!fresh.stale && fresh.rates.iter().all(|row| !row.stale));
+
+        let later = UtcInstant::from_timestamp_millis(1_795_169_000_000).unwrap();
+        let aged = SnapshotView::from_snapshot(&snapshot, later);
+        assert!(aged.stale && aged.rates.iter().all(|row| row.stale));
+    }
+}

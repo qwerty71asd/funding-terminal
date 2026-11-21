@@ -149,3 +149,74 @@ button:focus-visible {
 		grid-template-columns: minmax(0, 1fr);
 	}
 }
+
+.market,
+.opportunities {
+	border-block-start: 1px solid #bac8d0;
+	padding-block: 1.5rem;
+}
+
+.market-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 1rem;
+	flex-wrap: wrap;
+	margin-block-end: 0.8rem;
+}
+
+.market h2,
+.opportunities h2 {
+	color: #24313b;
+	font-size: 1.15rem;
+	font-weight: 650;
+	margin-block-end: 0.35rem;
+}
+
+.market details {
+	color: #365466;
+	margin-block: 0.7rem;
+	line-height: 1.55;
+}
+
+.market summary {
+	cursor: pointer;
+}
+.market code {
+	overflow-wrap: anywhere;
+}
+.snapshot-stamp {
+	margin-block-start: 1rem;
+}
+.table-scroll {
+	overflow-x: auto;
+	margin-block-start: 1rem;
+}
+
+table {
+	width: 100%;
+	border-collapse: collapse;
+}
+caption {
+	text-align: start;
+	padding-bottom: 0.5rem;
+	color: #486576;
+}
+th,
+td {
+	text-align: start;
+	border-bottom: 1px solid #cdd8dc;
+	padding: 0.6rem 0.5rem;
+	font-size: 0.9rem;
+}
+thead {
+	background: #e6ecee;
+}
+.numeric {
+	font-variant-numeric: tabular-nums;
+}
+.row-warning {
+	display: block;
+	color: #83440b;
+	font-size: 0.85rem;
+}

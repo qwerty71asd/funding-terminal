@@ -1,7 +1,7 @@
 use funding_core::{
     market::{
         parse_funding_snapshot, ContractBinding, ContractKind, FundingSnapshot, PerpetualSpec,
-        Venue,
+        StaleReason, Venue,
     },
     UtcInstant,
 };
@@ -131,10 +131,44 @@ fn elapsed_settlement_and_stale_future_or_old_timestamps_are_flagged() {
 
     snapshot.rates[0].next_funding = now();
     assert!(snapshot.rate_is_stale(&snapshot.rates[0], now()));
+    assert_eq!(
+        snapshot.rate_stale_reason(&snapshot.rates[0], now()),
+        Some(StaleReason::FundingPassed)
+    );
     assert!(snapshot.candidates(BOTH, &catalog(), now())[0].stale);
     assert!(!snapshot.rate_is_stale(&snapshot.rates[1], now()));
     snapshot.rates[1].updated_at = now() - chrono::TimeDelta::hours(1);
     assert!(snapshot.rate_is_stale(&snapshot.rates[1], now()));
+}
+
+#[test]
+fn basic_rate_can_cross_its_age_limit_while_the_snapshot_is_fresh() {
+    let mut snapshot = parse(&example());
+    snapshot.plan = "BASIC".into();
+    snapshot.delay_s = 900;
+    let now = now();
+    snapshot.data_freshness = now - chrono::TimeDelta::seconds(37);
+    snapshot.rates[0].updated_at = now - chrono::TimeDelta::seconds(961);
+    assert_eq!(snapshot.stale_reason(now), None);
+    assert_eq!(
+        snapshot.rate_stale_reason(&snapshot.rates[0], now),
+        Some(StaleReason::TooOld)
+    );
+    assert_eq!(
+        snapshot.rate_stale_reason(&snapshot.rates[0], now - chrono::TimeDelta::seconds(1)),
+        None
+    );
+    snapshot.data_freshness = now - chrono::TimeDelta::seconds(961);
+    assert_eq!(snapshot.stale_reason(now), Some(StaleReason::TooOld));
+    assert_eq!(
+        snapshot.rate_stale_reason(&snapshot.rates[1], now),
+        Some(StaleReason::SnapshotStale)
+    );
+    snapshot.rates[1].updated_at = now + chrono::TimeDelta::seconds(1);
+    assert_eq!(
+        snapshot.rate_stale_reason(&snapshot.rates[1], now),
+        Some(StaleReason::FutureTimestamp)
+    );
 }
 
 #[test]

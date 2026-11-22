@@ -18,13 +18,21 @@ function testPage() {
   let last = null;
   const now = Date.now();
   const snapshot = {
-    plan: 'BASIC', delaySeconds: 900, freshnessMs: now - 900000,
-    stale: false, rejectedRows: 1, candidateCount: 0,
+    plan: 'BASIC', delaySeconds: 900, freshnessMs: now - 940000, checkedAtMs: now,
+    staleReason: null, rejectedRows: 1, candidateCount: 0,
     rates: [
       { coin: 'QA-BTC', venue: 'bybit_futures', hourlyPct: '-0.00375',
-        intervalHours: 8, nextFundingMs: now + 7200000, updatedMs: now - 900000, stale: false },
+        intervalHours: 8, nextFundingMs: now + 7200000, updatedMs: now - 900000,
+        staleReason: null },
       { coin: 'QA-BTC', venue: 'okx_futures', hourlyPct: '0.001',
-        intervalHours: 4, nextFundingMs: now + 3600000, updatedMs: now - 3600000, stale: true },
+        intervalHours: 4, nextFundingMs: now + 3600000, updatedMs: now - 961000,
+        staleReason: 'tooOld' },
+      { coin: 'QA-PAST', venue: 'bybit_futures', hourlyPct: '0',
+        intervalHours: 8, nextFundingMs: now - 1000, updatedMs: now - 900000,
+        staleReason: 'fundingPassed' },
+      { coin: 'QA-FUTURE', venue: 'bybit_futures', hourlyPct: '0',
+        intervalHours: 8, nextFundingMs: now + 7200000, updatedMs: now + 120000,
+        staleReason: 'futureTimestamp' },
     ],
   };
   window.__TAURI_INTERNALS__ = {
@@ -45,7 +53,13 @@ function testPage() {
           return;
         }
         case 'funding_snapshot':
-          return last && { ...last, stale: Date.now() - now >= 30000 };
+          if (!last || Date.now() - now < 30000) return last;
+          return {
+            ...last, checkedAtMs: now + 31000, staleReason: 'tooOld',
+            rates: last.rates.map(row => row.staleReason ? row : {
+              ...row, staleReason: 'snapshotStale',
+            }),
+          };
         case 'refresh_funding':
           attempts++;
           if (attempts === 1) {
@@ -64,6 +78,8 @@ function testPage() {
     target.click();
   };
   const visible = (label) => document.body.innerText.includes(label);
+  const rowText = (label) => [...document.querySelectorAll('tbody tr')]
+    .find(row => row.innerText.includes(label))?.innerText ?? '';
   const passwordField = () => document.querySelector('input[type="password"]');
   const enterKey = (value) => {
     const input = passwordField();
@@ -122,15 +138,26 @@ function testPage() {
       if (attempts !== 0) throw Error('credential editing consumed a provider request');
       click('Обновить ставки');
       await waitFor(() => visible('QA-BTC') && visible('-0,00375') && visible('UTC'), 'rate or UTC missing');
-      for (const label of ['%/ч', '0,001', 'Устарела', 'Мои связки · 0']) {
+      for (const label of ['%/ч', '0,001', 'Мои связки · 0', 'Снимок актуален с учётом задержки',
+        'Задержка источника: 15 мин 0 с', 'Порог предупреждения: 16 мин 0 с']) {
         if (!visible(label)) throw Error('Missing: ' + label);
+      }
+      if (!rowText('OKX').includes('Строка старше порога') || !rowText('OKX').includes('16 мин 1 с')) {
+        throw Error('The row just past the threshold needs a reason and an exact age');
+      }
+      if (!rowText('QA-PAST').includes('Время ближайшей выплаты уже прошло')
+        || !rowText('QA-FUTURE').includes('Время строки позже проверки')) {
+        throw Error('Distinct row reasons missing');
       }
       await waitFor(() => button('Обновить ставки'), 'manual refresh unavailable');
       click('Обновить ставки');
       await waitFor(() => visible('Учебный отказ источника') && visible('Показан предыдущий снимок.'), 'previous-snapshot warning missing');
       if (!visible('QA-BTC') || attempts !== 2) throw Error('last good snapshot or request count changed');
       await new Promise(resolve => setTimeout(resolve, 31000));
-      if (!visible('Снимок устарел') || attempts !== 2) throw Error('local freshness update failed');
+      if (!visible('Снимок старше порога') || !rowText('-0,00375').includes('Снимок устарел')
+        || !rowText('-0,00375').includes('15 мин 31 с') || attempts !== 2) {
+        throw Error('local freshness update failed');
+      }
       document.body.dataset.qaResult = 'pass';
     } catch (error) { document.body.dataset.qaResult = error.message; }
   });
@@ -171,7 +198,7 @@ try {
     console.log('Browser: Edge');
   }
   assert.equal(stdout.match(/<body[^>]*data-qa-result="([^"]+)"/)?.[1], 'pass', 'Funding window scenario');
-  console.log('PASS: missing key, masked input, failed save, retry, cancel, replace, manual refresh, stale data, previous snapshot after failed refresh');
+  console.log('PASS: credential form, manual refresh, age and threshold, row reasons, stale snapshot, previous snapshot after failed refresh');
 } finally {
   server.close();
   if (path.dirname(path.resolve(profile)) === path.resolve(tmpdir()) && path.basename(profile).startsWith('funding-window-')) {

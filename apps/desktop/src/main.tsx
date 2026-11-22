@@ -107,7 +107,7 @@ function App() {
 			<header>
 				<span className="mark" aria-hidden="true" />
 				<h1>Funding Terminal</h1>
-				<span className="version">v0.2.1</span>
+				<span className="version">v0.2.2</span>
 			</header>
 			<div className="workspace">
 				<section aria-labelledby="mode-heading">

@@ -27,21 +27,48 @@ pub struct FundingSnapshot {
     pub rejected_rows: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaleReason {
+    TooOld,
+    FutureTimestamp,
+    SnapshotStale,
+    FundingPassed,
+}
+
 impl FundingSnapshot {
     /// For display, allow the documented feed delay plus one minute to update.
-    fn timestamp_is_stale(&self, timestamp: UtcInstant, now: UtcInstant) -> bool {
+    fn timestamp_stale_reason(
+        &self,
+        timestamp: UtcInstant,
+        now: UtcInstant,
+    ) -> Option<StaleReason> {
         let age = now.signed_duration_since(timestamp);
-        age < chrono::TimeDelta::zero()
-            || age > chrono::TimeDelta::seconds(i64::from(self.delay_s) + 60)
+        if age < chrono::TimeDelta::zero() {
+            Some(StaleReason::FutureTimestamp)
+        } else if age > chrono::TimeDelta::seconds(i64::from(self.delay_s) + 60) {
+            Some(StaleReason::TooOld)
+        } else {
+            None
+        }
+    }
+
+    pub fn stale_reason(&self, now: UtcInstant) -> Option<StaleReason> {
+        self.timestamp_stale_reason(self.data_freshness, now)
+    }
+
+    pub fn rate_stale_reason(&self, rate: &FundingRate, now: UtcInstant) -> Option<StaleReason> {
+        if rate.next_funding <= now {
+            return Some(StaleReason::FundingPassed);
+        }
+        self.timestamp_stale_reason(rate.updated_at, now)
+            .or_else(|| self.stale_reason(now).map(|_| StaleReason::SnapshotStale))
     }
 
     pub fn is_stale(&self, now: UtcInstant) -> bool {
-        self.timestamp_is_stale(self.data_freshness, now)
+        self.stale_reason(now).is_some()
     }
 
     pub fn rate_is_stale(&self, rate: &FundingRate, now: UtcInstant) -> bool {
-        self.is_stale(now)
-            || self.timestamp_is_stale(rate.updated_at, now)
-            || rate.next_funding <= now
+        self.rate_stale_reason(rate, now).is_some()
     }
 }

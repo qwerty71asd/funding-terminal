@@ -207,6 +207,11 @@ thead {
 .numeric {
 	font-variant-numeric: tabular-nums;
 }
+.rate-age {
+	display: block;
+	color: #486576;
+	font-size: 0.85rem;
+}
 .row-warning {
 	display: block;
 	color: #83440b;

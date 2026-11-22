@@ -1,4 +1,7 @@
-use funding_core::{UtcInstant, market::FundingSnapshot};
+use funding_core::{
+    UtcInstant,
+    market::{FundingSnapshot, StaleReason},
+};
 use serde::Serialize;
 use std::time::SystemTime;
 use tauri::{AppHandle, State, async_runtime};
@@ -15,7 +18,7 @@ pub(super) struct RateView {
     interval_hours: u32,
     next_funding_ms: i64,
     updated_ms: i64,
-    stale: bool,
+    stale_reason: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -24,10 +27,20 @@ pub(super) struct SnapshotView {
     plan: String,
     delay_seconds: u32,
     freshness_ms: i64,
-    stale: bool,
+    checked_at_ms: i64,
+    stale_reason: Option<&'static str>,
     rejected_rows: usize,
     rates: Vec<RateView>,
     candidate_count: usize,
+}
+
+fn reason_code(reason: StaleReason) -> &'static str {
+    match reason {
+        StaleReason::TooOld => "tooOld",
+        StaleReason::FutureTimestamp => "futureTimestamp",
+        StaleReason::SnapshotStale => "snapshotStale",
+        StaleReason::FundingPassed => "fundingPassed",
+    }
 }
 
 impl SnapshotView {
@@ -42,14 +55,15 @@ impl SnapshotView {
                 interval_hours: rate.interval_h,
                 next_funding_ms: rate.next_funding.timestamp_millis(),
                 updated_ms: rate.updated_at.timestamp_millis(),
-                stale: snapshot.rate_is_stale(rate, now),
+                stale_reason: snapshot.rate_stale_reason(rate, now).map(reason_code),
             })
             .collect();
         Self {
             plan: snapshot.plan.clone(),
             delay_seconds: snapshot.delay_s,
             freshness_ms: snapshot.data_freshness.timestamp_millis(),
-            stale: snapshot.is_stale(now),
+            checked_at_ms: now.timestamp_millis(),
+            stale_reason: snapshot.stale_reason(now).map(reason_code),
             rejected_rows: snapshot.rejected_rows,
             rates,
             // v0.2 has no account catalog or verified instrument bindings yet.
@@ -123,10 +137,17 @@ mod tests {
         assert_eq!(fresh.rates[0].next_funding_ms, 1_795_190_400_000);
         assert_eq!(fresh.rates[1].next_funding_ms, 1_795_176_000_000);
         assert_eq!(fresh.candidate_count, 0);
-        assert!(!fresh.stale && fresh.rates.iter().all(|row| !row.stale));
+        assert_eq!(fresh.checked_at_ms, now.timestamp_millis());
+        assert_eq!(fresh.stale_reason, None);
+        assert!(fresh.rates.iter().all(|row| row.stale_reason.is_none()));
 
         let later = UtcInstant::from_timestamp_millis(1_795_169_000_000).unwrap();
         let aged = SnapshotView::from_snapshot(&snapshot, later);
-        assert!(aged.stale && aged.rates.iter().all(|row| row.stale));
+        assert_eq!(aged.stale_reason, Some("tooOld"));
+        assert!(
+            aged.rates
+                .iter()
+                .all(|row| row.stale_reason == Some("tooOld"))
+        );
     }
 }

@@ -1,6 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { type FormEvent, useEffect, useRef, useState } from "react";
 
+type SnapshotStaleReason = "tooOld" | "futureTimestamp";
+type RateStaleReason = SnapshotStaleReason | "snapshotStale" | "fundingPassed";
+
 type RateRow = {
 	coin: string;
 	venue: string;
@@ -8,14 +11,15 @@ type RateRow = {
 	intervalHours: number;
 	nextFundingMs: number;
 	updatedMs: number;
-	stale: boolean;
+	staleReason: RateStaleReason | null;
 };
 
 type Snapshot = {
 	plan: string;
 	delaySeconds: number;
 	freshnessMs: number;
-	stale: boolean;
+	checkedAtMs: number;
+	staleReason: SnapshotStaleReason | null;
 	rejectedRows: number;
 	rates: RateRow[];
 	candidateCount: number;
@@ -31,20 +35,53 @@ const venueNames = new Map([
 	["okx_futures", "OKX"],
 ]);
 
+const snapshotWarnings: Record<SnapshotStaleReason, string> = {
+	tooOld: "Снимок старше порога",
+	futureTimestamp: "Время снимка позже проверки",
+};
+const rowWarnings: Record<RateStaleReason, string> = {
+	tooOld: "Строка старше порога",
+	futureTimestamp: "Время строки позже проверки",
+	snapshotStale: "Снимок устарел",
+	fundingPassed: "Время ближайшей выплаты уже прошло",
+};
+
+function formatDuration(seconds: number) {
+	return `${Math.floor(seconds / 60)} мин ${seconds % 60} с`;
+}
+
+function formatAge(checkedAtMs: number, timestampMs: number) {
+	const ageMs = checkedAtMs - timestampMs;
+	const duration = formatDuration(Math.ceil(Math.abs(ageMs) / 1000));
+	return ageMs < 0 ? `На ${duration} позже проверки` : `Возраст: ${duration}`;
+}
+
 function RateTable({ snapshot }: { snapshot: Snapshot }) {
 	return (
 		<>
 			<p className="snapshot-stamp">
 				<strong>
-					{snapshot.stale
+					{snapshot.staleReason
 						? "Снимок устарел"
 						: "Снимок актуален с учётом задержки"}
 				</strong>
 				{" · "}
-				{utc.format(snapshot.freshnessMs)} UTC
+				{utc.format(snapshot.freshnessMs)} UTC ·{" "}
+				{formatAge(snapshot.checkedAtMs, snapshot.freshnessMs)}
+				{snapshot.staleReason && (
+					<span className="row-warning">
+						{snapshotWarnings[snapshot.staleReason]}
+					</span>
+				)}
 			</p>
 			<p>
-				Тариф {snapshot.plan} · Задержка источника {snapshot.delaySeconds} с
+				Тариф {snapshot.plan}. Задержка источника:{" "}
+				{formatDuration(snapshot.delaySeconds)}. Порог предупреждения:{" "}
+				{formatDuration(snapshot.delaySeconds + 60)}.
+			</p>
+			<p>
+				Если у ставки есть предупреждение, перепроверьте её на бирже перед
+				расчётом.
 			</p>
 			{snapshot.rejectedRows > 0 && (
 				<p>Пропущено строк: {snapshot.rejectedRows}.</p>
@@ -75,8 +112,13 @@ function RateTable({ snapshot }: { snapshot: Snapshot }) {
 									<td>{utc.format(row.nextFundingMs)}</td>
 									<td>
 										{utc.format(row.updatedMs)}
-										{row.stale && (
-											<strong className="row-warning">Устарела</strong>
+										<span className="rate-age">
+											{formatAge(snapshot.checkedAtMs, row.updatedMs)}
+										</span>
+										{row.staleReason && (
+											<strong className="row-warning">
+												{rowWarnings[row.staleReason]}
+											</strong>
 										)}
 									</td>
 								</tr>

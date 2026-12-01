@@ -1,8 +1,10 @@
 //! Data for discovery. A source rate describes one venue and one settlement schedule.
 mod candidates;
+mod comparison;
 mod parser;
 
 pub use candidates::{ContractBinding, ContractKind, FundingCandidate, PerpetualSpec, Venue};
+pub use comparison::FundingRateGroup;
 pub use parser::{parse_funding_snapshot, SnapshotError};
 
 use crate::{HourlyRatePct, UtcInstant};

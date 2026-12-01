@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 
+mod accounts;
 mod database;
+
+pub use accounts::{AccountCheck, AccountProfile};
 
 use std::{error::Error, fmt, path::PathBuf};
 use tokio::{
@@ -8,26 +11,27 @@ use tokio::{
     task::JoinHandle,
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Profile {
-    pub name: String,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProfileError {
-    InvalidName,
+    InvalidEnvironment,
+    DuplicateAccount,
+    AccountNotFound,
+    AccountRead,
+    AccountWrite,
     Open,
     InvalidSchema,
     NewerSchema,
-    Read,
-    Write,
     Stopped,
 }
 
 impl fmt::Display for ProfileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::InvalidName => "Введите имя от 1 до 40 символов без управляющих знаков.",
+            Self::InvalidEnvironment => "Эта среда недоступна для выбранной биржи.",
+            Self::DuplicateAccount => "Для этой биржи уже настроен аккаунт.",
+            Self::AccountNotFound => "Биржевой аккаунт не найден.",
+            Self::AccountRead => "Не удалось прочитать биржевые аккаунты.",
+            Self::AccountWrite => "Не удалось сохранить состояние биржевого аккаунта.",
             Self::Open => {
                 "Не удалось открыть локальное хранилище. Проверьте доступ к папке приложения."
             }
@@ -35,20 +39,20 @@ impl fmt::Display for ProfileError {
             Self::NewerSchema => {
                 "Эта версия терминала не поддерживает версию локального хранилища."
             }
-            Self::Read => "Не удалось прочитать сохранённый профиль.",
-            Self::Write => "Не удалось сохранить имя. Проверьте доступ к папке и свободное место.",
-            Self::Stopped => "Работа с профилем остановлена. Откройте приложение снова.",
+            Self::Stopped => "Работа с аккаунтами остановлена. Откройте приложение снова.",
         })
     }
 }
 
 impl Error for ProfileError {}
 
-type ProfileReply = oneshot::Sender<Result<Profile, ProfileError>>;
+type Reply<T> = oneshot::Sender<Result<T, ProfileError>>;
 
 enum Command {
-    Read(ProfileReply),
-    Rename(String, ProfileReply),
+    Accounts(Reply<Vec<AccountProfile>>),
+    CreateAccount(String, String, Reply<AccountProfile>),
+    ReconfigureAccount(String, String, Reply<AccountProfile>),
+    SaveAccountCheck(String, Option<AccountCheck>, Reply<()>),
 }
 
 /// One blocking worker owns the SQLite connection. Requests run in queue order.
@@ -63,7 +67,7 @@ impl ProfileStore {
         let (commands, mut queue) = mpsc::channel(16);
         let (started, ready) = oneshot::channel();
         let worker = tokio::task::spawn_blocking(move || {
-            let connection = match database::open(&path) {
+            let mut connection = match database::open(&path) {
                 Ok(connection) => connection,
                 Err(error) => {
                     let _ = started.send(Err(error));
@@ -75,11 +79,22 @@ impl ProfileStore {
             }
             while let Some(command) = queue.blocking_recv() {
                 match command {
-                    Command::Read(reply) => {
-                        let _ = reply.send(database::read_profile(&connection));
+                    Command::Accounts(reply) => {
+                        let _ = reply.send(accounts::list(&connection));
                     }
-                    Command::Rename(name, reply) => {
-                        let _ = reply.send(database::rename(&connection, &name));
+                    Command::CreateAccount(venue, environment, reply) => {
+                        let _ = reply.send(accounts::create(&mut connection, &venue, &environment));
+                    }
+                    Command::ReconfigureAccount(venue, environment, reply) => {
+                        let _ = reply.send(accounts::reconfigure(
+                            &mut connection,
+                            &venue,
+                            &environment,
+                        ));
+                    }
+                    Command::SaveAccountCheck(venue, check, reply) => {
+                        let _ =
+                            reply.send(accounts::save_check(&connection, &venue, check.as_ref()));
                     }
                 }
             }
@@ -88,20 +103,41 @@ impl ProfileStore {
         Ok(Self { commands, worker })
     }
 
-    pub async fn profile(&self) -> Result<Profile, ProfileError> {
-        self.request(Command::Read).await
+    pub async fn accounts(&self) -> Result<Vec<AccountProfile>, ProfileError> {
+        self.request(Command::Accounts).await
     }
 
-    pub async fn set_profile_name(&self, name: String) -> Result<Profile, ProfileError> {
-        let normalized = validated_name(&name)?.to_owned();
-        self.request(|reply| Command::Rename(normalized, reply))
+    pub async fn create_account(
+        &self,
+        venue: String,
+        environment: String,
+    ) -> Result<AccountProfile, ProfileError> {
+        self.request(|reply| Command::CreateAccount(venue, environment, reply))
             .await
     }
 
-    async fn request(
+    pub async fn reconfigure_account(
         &self,
-        command: impl FnOnce(ProfileReply) -> Command,
-    ) -> Result<Profile, ProfileError> {
+        venue: String,
+        environment: String,
+    ) -> Result<AccountProfile, ProfileError> {
+        self.request(|reply| Command::ReconfigureAccount(venue, environment, reply))
+            .await
+    }
+
+    pub async fn set_account_check(
+        &self,
+        venue: String,
+        check: Option<AccountCheck>,
+    ) -> Result<(), ProfileError> {
+        self.request(|reply| Command::SaveAccountCheck(venue, check, reply))
+            .await
+    }
+
+    async fn request<T>(
+        &self,
+        command: impl FnOnce(Reply<T>) -> Command,
+    ) -> Result<T, ProfileError> {
         let (reply, response) = oneshot::channel();
         self.commands
             .send(command(reply))
@@ -115,12 +151,4 @@ impl ProfileStore {
         drop(self.commands);
         self.worker.await.map_err(|_| ProfileError::Stopped)
     }
-}
-
-fn validated_name(input: &str) -> Result<&str, ProfileError> {
-    let name = input.trim();
-    if name.is_empty() || name.chars().count() > 40 || input.chars().any(char::is_control) {
-        return Err(ProfileError::InvalidName);
-    }
-    Ok(name)
 }

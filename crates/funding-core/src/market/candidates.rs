@@ -1,4 +1,4 @@
-use super::{FundingRate, FundingSnapshot};
+use super::{comparison::scaled_spread, FundingRate, FundingSnapshot};
 use crate::{HourlyRatePct, UtcInstant};
 use rust_decimal::Decimal;
 use std::collections::BTreeMap;
@@ -54,22 +54,7 @@ pub struct FundingCandidate<'a> {
 
 /// Do not turn an unrepresentable spread into a rounded opportunity.
 fn exact_spread(low: HourlyRatePct, high: HourlyRatePct) -> Option<HourlyRatePct> {
-    let low = low.value().normalize();
-    let high = high.value().normalize();
-    let mut scale = low.scale().max(high.scale());
-    let align = |value: Decimal| {
-        value
-            .mantissa()
-            .checked_mul(10_i128.pow(scale - value.scale()))
-    };
-    let mut difference = align(high)?.checked_sub(align(low)?)?;
-    while scale > 0 && difference % 10 == 0 {
-        difference /= 10;
-        scale -= 1;
-    }
-    Decimal::try_from_i128_with_scale(difference, scale)
-        .ok()
-        .map(Into::into)
+    scaled_spread(low, high, 1).map(Into::into)
 }
 
 impl FundingSnapshot {

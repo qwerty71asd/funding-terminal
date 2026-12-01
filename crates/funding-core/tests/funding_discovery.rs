@@ -48,6 +48,29 @@ fn parse(value: &Value) -> FundingSnapshot {
 }
 
 #[test]
+fn overview_keeps_altcoins_after_fifty_provider_rows() {
+    let mut response = example();
+    let rates = response["rates"].as_array_mut().unwrap();
+    let template = rates[0].clone();
+    rates.clear();
+    for coin in (1..=50)
+        .map(|number| format!("FIXTURE{number}"))
+        .chain(["ME", "ACE", "MOVE"].map(str::to_owned))
+    {
+        let mut row = template.clone();
+        row["coin"] = json!(coin);
+        rates.push(row);
+    }
+    let snapshot = parse(&response);
+    let groups = snapshot.rate_groups();
+    assert_eq!(snapshot.rejected_rows, 0);
+    assert_eq!(groups.len(), 53);
+    for coin in ["ME", "ACE", "MOVE"] {
+        assert!(groups.iter().any(|group| group.coin == coin));
+    }
+}
+
+#[test]
 fn example_pairs_known_perpetuals_and_keeps_both_schedules() {
     let snapshot = parse_funding_snapshot(EXAMPLE.as_bytes()).unwrap();
     let bindings = catalog();
@@ -290,4 +313,96 @@ fn directions_follow_rates_and_ambiguous_aliases_cannot_duplicate_a_leg() {
         okx,
     ];
     assert!(parse(&body).candidates(BOTH, &bindings, now()).is_empty());
+}
+
+#[test]
+fn comparison_keeps_all_source_venues_sorted_with_stable_ties_and_single_coins() {
+    let mut body = example();
+    let mut extra = body["rates"][0].clone();
+    extra["venue"] = json!("unlinked_futures");
+    extra["rate_1h_pct"] = json!(0.00275);
+    extra["interval_h"] = json!(1);
+    let mut other_coin = extra.clone();
+    other_coin["coin"] = json!("btc");
+    let mut expired = extra.clone();
+    expired["venue"] = json!("earlier_futures");
+    expired["rate_1h_pct"] = json!(0.0);
+    expired["next_funding_ts"] = json!(1_795_168_800_000_i64);
+    let rates = body["rates"].as_array_mut().unwrap();
+    rates.extend([extra, other_coin, expired]);
+    rates.reverse();
+    let snapshot = parse(&body);
+    let groups = snapshot.rate_groups();
+    assert_eq!(groups.len(), 2);
+    let btc = &groups[0];
+    assert_eq!(btc.coin, "BTC");
+    assert_eq!(
+        btc.rates
+            .iter()
+            .map(|row| row.venue.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "bybit_futures",
+            "earlier_futures",
+            "okx_futures",
+            "unlinked_futures"
+        ]
+    );
+    assert_eq!(btc.rates[0].interval_pct().unwrap().to_string(), "-0.01");
+    assert_eq!(btc.rates[0].eight_hour_pct().unwrap().to_string(), "-0.01");
+    assert_eq!(btc.rates[2].interval_pct().unwrap().to_string(), "0.011");
+    assert_eq!(btc.rates[2].eight_hour_pct().unwrap().to_string(), "0.022");
+    assert_eq!(btc.rates[3].interval_pct().unwrap().to_string(), "0.00275");
+    assert_eq!(btc.spread_eight_hours_pct.unwrap().to_string(), "0.032");
+    assert_eq!(
+        snapshot.rate_stale_reason(btc.rates[1], now()),
+        Some(StaleReason::FundingPassed)
+    );
+    assert_eq!(groups[1].coin, "btc");
+    assert_eq!(groups[1].rates.len(), 1);
+    assert_eq!(groups[1].spread_eight_hours_pct, None);
+    assert!(snapshot.candidates(&[], &[], now()).is_empty());
+}
+
+#[test]
+fn comparison_returns_exact_decimals_or_no_value_at_representation_limits() {
+    let cases = [
+        // Scale transposition can make the eight-hour difference representable
+        // even when the intermediate hourly difference is not.
+        ("-125e-28", "9", Some(format!("72.{}1", "0".repeat(24)))),
+        ("-1e-28", "79228162514264337593543950335", None),
+        (
+            "79228162514264337593543950335",
+            "79228162514264337593543950335",
+            Some("0".to_owned()),
+        ),
+    ];
+    for (low, high, expected_spread) in cases {
+        let body = EXAMPLE.replace("-0.00125", low).replace("0.00275", high);
+        let snapshot = parse_funding_snapshot(body.as_bytes()).unwrap();
+        let groups = snapshot.rate_groups();
+        let group = &groups[0];
+        assert_eq!(
+            group.spread_eight_hours_pct.map(|pct| pct.to_string()),
+            expected_spread
+        );
+        if high == "79228162514264337593543950335" {
+            assert_eq!(group.rates[1].interval_pct(), None);
+            assert_eq!(group.rates[1].eight_hour_pct(), None);
+        }
+    }
+
+    let body = EXAMPLE
+        .replace("-0.00125", "7422816251426433759.3543950335")
+        .replace("\"interval_h\": 8", "\"interval_h\": 4000000000");
+    let snapshot = parse_funding_snapshot(body.as_bytes()).unwrap();
+    let bybit = &snapshot.rates[0];
+    assert_eq!(
+        bybit.interval_pct().unwrap().to_string(),
+        "29691265005705735037417580134"
+    );
+    assert_eq!(
+        bybit.eight_hour_pct().unwrap().to_string(),
+        "59382530011411470074.835160268"
+    );
 }

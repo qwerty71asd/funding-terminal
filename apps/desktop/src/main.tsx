@@ -1,136 +1,70 @@
 import { invoke } from "@tauri-apps/api/core";
-import { type FormEvent, useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { AccountsPanel, type AccountView } from "./accounts";
 import { MarketPanel } from "./market";
 import "./style.css";
 
-type Startup =
-	| { status: "opening" | "offline" }
-	| { status: "unavailable"; reason: string }
-	| { status: "ready"; name: string };
-
-async function openProfile(): Promise<Startup> {
-	try {
-		if ((await invoke<unknown>("trading_mode")) !== "paper") {
-			return { status: "offline" };
-		}
-	} catch {
-		return { status: "offline" };
-	}
-	try {
-		const name = await invoke<string>("profile_name");
-		return { status: "ready", name };
-	} catch (error) {
-		return {
-			status: "unavailable",
-			reason:
-				typeof error === "string"
-					? error
-					: "Перезапустите приложение, чтобы открыть профиль.",
-		};
-	}
-}
-
-function ProfileForm({ initialName }: { initialName: string }) {
-	const [name, setName] = useState(initialName);
-	const [storedName, setStoredName] = useState(initialName);
-	const [saving, setSaving] = useState(false);
-	const [saved, setSaved] = useState(false);
-	const [error, setError] = useState("");
-
-	async function save(event: FormEvent<HTMLFormElement>) {
-		event.preventDefault();
-		if (saving || name === storedName) return;
-		setSaving(true);
-		setError("");
-		setSaved(false);
-		try {
-			const persisted = await invoke<string>("save_profile_name", { name });
-			setStoredName(persisted);
-			setName(persisted);
-			setSaved(true);
-		} catch (reason) {
-			setError(
-				typeof reason === "string"
-					? reason
-					: "Не удалось сохранить имя. Повторите попытку.",
-			);
-		} finally {
-			setSaving(false);
-		}
-	}
-
-	return (
-		<form onSubmit={save}>
-			<label htmlFor="profile-name">Имя профиля</label>
-			<div className="controls">
-				<input
-					id="profile-name"
-					value={name}
-					autoComplete="off"
-					disabled={saving}
-					aria-describedby="name-hint"
-					onChange={(event) => {
-						setName(event.currentTarget.value);
-						setSaved(false);
-						setError("");
-					}}
-				/>
-				<button type="submit" disabled={saving || name === storedName}>
-					{saving ? "Сохраняем…" : "Сохранить"}
-				</button>
-			</div>
-			<p id="name-hint">От 1 до 40 символов.</p>
-			<p className="feedback" role="status">
-				{saved ? "Имя сохранено." : ""}
-			</p>
-			{error && <p role="alert">{error}</p>}
-		</form>
-	);
-}
+type Startup = "opening" | "offline" | "ready";
 
 function App() {
-	const [startup, setStartup] = useState<Startup>({ status: "opening" });
+	const [startup, setStartup] = useState<Startup>("opening");
+	const [linkedVenues, setLinkedVenues] = useState<
+		AccountView["venue"][] | null
+	>(null);
 	useEffect(() => {
-		void openProfile().then(setStartup);
+		invoke<unknown>("trading_mode").then(
+			(mode) => setStartup(mode === "paper" ? "ready" : "offline"),
+			() => setStartup("offline"),
+		);
+	}, []);
+
+	const updateAccounts = useCallback((accounts: AccountView[]) => {
+		setLinkedVenues(
+			accounts
+				.filter((account) => account.credentialStatus === "configured")
+				.map((account) => account.venue),
+		);
 	}, []);
 
 	const displayMode = {
 		opening: "Проверяем…",
 		offline: "Режим недоступен",
-		unavailable: "Paper",
 		ready: "Paper",
-	}[startup.status];
+	}[startup];
 
 	return (
 		<main>
 			<header>
 				<span className="mark" aria-hidden="true" />
 				<h1>Funding Terminal</h1>
-				<span className="version">v0.2.2</span>
+				<output
+					className="mode"
+					aria-label="Режим терминала"
+					title={startup === "ready" ? "Отправка ордеров отключена" : undefined}
+				>
+					{displayMode}
+				</output>
+				<span className="version">v0.5.1</span>
 			</header>
-			<div className="workspace">
-				<section aria-labelledby="mode-heading">
-					<h2 id="mode-heading">Режим терминала</h2>
-					<output>{displayMode}</output>
-					<p>
-						{startup.status === "offline"
-							? "Не удалось получить режим из ядра приложения."
-							: "Отправка ордеров отключена."}
-					</p>
-				</section>
-				{startup.status === "ready" && (
-					<ProfileForm initialName={startup.name} />
-				)}
-				{startup.status === "unavailable" && (
-					<section aria-labelledby="error-heading">
-						<h2 id="error-heading">Профиль недоступен</h2>
-						<p role="alert">{startup.reason}</p>
-					</section>
-				)}
-			</div>
-			{(startup.status === "ready" || startup.status === "unavailable") && (
-				<MarketPanel />
+			{startup === "offline" && (
+				<p role="alert">Не удалось получить режим из ядра приложения.</p>
+			)}
+			{startup === "ready" && (
+				<>
+					<details id="exchange-settings" className="disclosure">
+						<summary>
+							<span>Биржевые аккаунты</span>
+							{linkedVenues && (
+								<span className="account-summary">
+									Подключено {linkedVenues.length} из 2
+								</span>
+							)}
+						</summary>
+						<AccountsPanel onChange={updateAccounts} />
+					</details>
+					<MarketPanel linkedVenues={linkedVenues ?? []} />
+				</>
 			)}
 		</main>
 	);

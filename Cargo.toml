@@ -1,4 +1,4 @@
 [workspace]
-members = ["crates/funding-core", "crates/funding-storage", "crates/hookscreener"]
+members = ["crates/funding-core", "crates/funding-storage", "crates/hookscreener", "crates/funding-exchanges"]
 exclude = ["apps/desktop/src-tauri"]
 resolver = "2"

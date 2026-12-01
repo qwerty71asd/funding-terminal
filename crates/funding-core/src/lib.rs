@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod calculator;
 pub mod market;
 mod units;
 

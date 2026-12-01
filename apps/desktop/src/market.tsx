@@ -1,141 +1,123 @@
 import { invoke } from "@tauri-apps/api/core";
-import { type FormEvent, useEffect, useRef, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import { type CalculatorCandidate, TradeCalculator } from "./calculator";
+import { emptyFilters, FilterControls, prepareFilters } from "./filters";
+import { type RateSnapshot, RateTable, utc, venueName } from "./rates";
 
-type SnapshotStaleReason = "tooOld" | "futureTimestamp";
-type RateStaleReason = SnapshotStaleReason | "snapshotStale" | "fundingPassed";
-
-type RateRow = {
+type Candidate = CalculatorCandidate & {
 	coin: string;
-	venue: string;
-	hourlyPct: string;
-	intervalHours: number;
-	nextFundingMs: number;
-	updatedMs: number;
-	staleReason: RateStaleReason | null;
+	longHourlyPct: string;
+	shortHourlyPct: string;
+	longFundingMs: number;
+	shortFundingMs: number;
+	spreadHourlyPct: string;
+	stale: boolean;
 };
 
-type Snapshot = {
-	plan: string;
-	delaySeconds: number;
-	freshnessMs: number;
-	checkedAtMs: number;
-	staleReason: SnapshotStaleReason | null;
-	rejectedRows: number;
-	rates: RateRow[];
-	candidateCount: number;
+type Snapshot = RateSnapshot & {
+	catalogReady: boolean;
+	catalogIncomplete: boolean;
+	candidates: Candidate[];
 };
 
-const utc = new Intl.DateTimeFormat("ru-RU", {
-	timeZone: "UTC",
-	dateStyle: "short",
-	timeStyle: "medium",
-});
-const venueNames = new Map([
-	["bybit_futures", "Bybit"],
-	["okx_futures", "OKX"],
-]);
-
-const snapshotWarnings: Record<SnapshotStaleReason, string> = {
-	tooOld: "Снимок старше порога",
-	futureTimestamp: "Время снимка позже проверки",
-};
-const rowWarnings: Record<RateStaleReason, string> = {
-	tooOld: "Строка старше порога",
-	futureTimestamp: "Время строки позже проверки",
-	snapshotStale: "Снимок устарел",
-	fundingPassed: "Время ближайшей выплаты уже прошло",
-};
-
-function formatDuration(seconds: number) {
-	return `${Math.floor(seconds / 60)} мин ${seconds % 60} с`;
+function candidateKey(candidate: Candidate) {
+	return JSON.stringify([
+		candidate.coin,
+		candidate.longVenue,
+		candidate.longInstrument,
+		candidate.shortVenue,
+		candidate.shortInstrument,
+	]);
 }
 
-function formatAge(checkedAtMs: number, timestampMs: number) {
-	const ageMs = checkedAtMs - timestampMs;
-	const duration = formatDuration(Math.ceil(Math.abs(ageMs) / 1000));
-	return ageMs < 0 ? `На ${duration} позже проверки` : `Возраст: ${duration}`;
-}
-
-function RateTable({ snapshot }: { snapshot: Snapshot }) {
+function CandidateTable({
+	candidates,
+	selected,
+	onSelect,
+}: {
+	candidates: Candidate[];
+	selected: string | null;
+	onSelect: (candidate: Candidate, trigger: HTMLButtonElement) => void;
+}) {
 	return (
-		<>
-			<p className="snapshot-stamp">
-				<strong>
-					{snapshot.staleReason
-						? "Снимок устарел"
-						: "Снимок актуален с учётом задержки"}
-				</strong>
-				{" · "}
-				{utc.format(snapshot.freshnessMs)} UTC ·{" "}
-				{formatAge(snapshot.checkedAtMs, snapshot.freshnessMs)}
-				{snapshot.staleReason && (
-					<span className="row-warning">
-						{snapshotWarnings[snapshot.staleReason]}
-					</span>
-				)}
-			</p>
-			<p>
-				Тариф {snapshot.plan}. Задержка источника:{" "}
-				{formatDuration(snapshot.delaySeconds)}. Порог предупреждения:{" "}
-				{formatDuration(snapshot.delaySeconds + 60)}.
-			</p>
-			<p>
-				Если у ставки есть предупреждение, перепроверьте её на бирже перед
-				расчётом.
-			</p>
-			{snapshot.rejectedRows > 0 && (
-				<p>Пропущено строк: {snapshot.rejectedRows}.</p>
-			)}
-			{snapshot.rates.length === 0 ? (
-				<p>В снимке нет ставок для отображения.</p>
-			) : (
-				<div className="table-scroll">
-					<table>
-						<caption>Ставки источника · время в UTC</caption>
-						<thead>
-							<tr>
-								<th scope="col">Монета</th>
-								<th scope="col">Площадка</th>
-								<th scope="col">Ставка, %/ч</th>
-								<th scope="col">Интервал, ч</th>
-								<th scope="col">Ближайшая выплата</th>
-								<th scope="col">Обновлено</th>
-							</tr>
-						</thead>
-						<tbody>
-							{snapshot.rates.map((row) => (
-								<tr key={JSON.stringify([row.coin, row.venue])}>
-									<th scope="row">{row.coin}</th>
-									<td>{venueNames.get(row.venue) ?? row.venue}</td>
-									<td className="numeric">{row.hourlyPct.replace(".", ",")}</td>
-									<td className="numeric">{row.intervalHours}</td>
-									<td>{utc.format(row.nextFundingMs)}</td>
-									<td>
-										{utc.format(row.updatedMs)}
-										<span className="rate-age">
-											{formatAge(snapshot.checkedAtMs, row.updatedMs)}
-										</span>
-										{row.staleReason && (
-											<strong className="row-warning">
-												{rowWarnings[row.staleReason]}
-											</strong>
-										)}
-									</td>
-								</tr>
-							))}
-						</tbody>
-					</table>
-				</div>
-			)}
-		</>
+		<div className="table-scroll">
+			<table className="candidate-table">
+				<caption>Время выплат в UTC</caption>
+				<thead>
+					<tr>
+						<th scope="col">Монета</th>
+						<th scope="col">Long</th>
+						<th scope="col">Short</th>
+						<th scope="col">
+							Разница за час
+							<span className="rate-column-unit">процентные пункты</span>
+						</th>
+						<th scope="col">Расчёт Paper</th>
+					</tr>
+				</thead>
+				<tbody>
+					{candidates.map((candidate) => (
+						<tr key={candidateKey(candidate)}>
+							<th scope="row">
+								{candidate.coin}
+								{candidate.stale && (
+									<span className="row-warning">Данные устарели</span>
+								)}
+							</th>
+							<td>
+								{venueName(candidate.longVenue)} {candidate.longInstrument}
+								<span className="rate-age">
+									{utc.format(candidate.longFundingMs)}
+								</span>
+							</td>
+							<td>
+								{venueName(candidate.shortVenue)} {candidate.shortInstrument}
+								<span className="rate-age">
+									{utc.format(candidate.shortFundingMs)}
+								</span>
+							</td>
+							<td className="numeric">
+								{candidate.spreadHourlyPct.replace(".", ",")}
+							</td>
+							<td>
+								<button
+									type="button"
+									className="secondary candidate-action"
+									aria-label={`Рассчитать ${candidate.coin} · ${venueName(candidate.longVenue)} Long, ${venueName(candidate.shortVenue)} Short`}
+									aria-expanded={selected === candidateKey(candidate)}
+									aria-controls={
+										selected === candidateKey(candidate)
+											? "trade-calculator"
+											: undefined
+									}
+									onClick={(event) => onSelect(candidate, event.currentTarget)}
+								>
+									Рассчитать
+								</button>
+							</td>
+						</tr>
+					))}
+				</tbody>
+			</table>
+		</div>
 	);
 }
 
-export function MarketPanel() {
-	const [configured, setConfigured] = useState<boolean | null>(null);
-	const [busy, setBusy] = useState<"check" | "refresh" | "save" | null>(
-		"check",
+export function MarketPanel({
+	linkedVenues,
+}: {
+	linkedVenues: readonly string[];
+}) {
+	const linkedVenueCount = linkedVenues.length;
+	const [filters, setFilters] = useState(emptyFilters);
+	const { query, error: filterError } = useMemo(
+		() => prepareFilters(filters, linkedVenues),
+		[filters, linkedVenues],
 	);
+	const [configured, setConfigured] = useState<boolean | null>(null);
+	const [busy, setBusy] = useState<
+		"check" | "refresh" | "save" | "catalog" | null
+	>("check");
 	const [editingKey, setEditingKey] = useState(false);
 	const [keySaved, setKeySaved] = useState(false);
 	const [saveError, setSaveError] = useState(false);
@@ -146,7 +128,53 @@ export function MarketPanel() {
 	const [checkError, setCheckError] = useState("");
 	const [refreshError, setRefreshError] = useState("");
 	const [clockError, setClockError] = useState(false);
+	const [catalogError, setCatalogError] = useState("");
+	const projectedVenueCount = useRef(0);
+	const calculatorTrigger = useRef<HTMLButtonElement>(null);
+	const [calculator, setCalculator] = useState<{
+		candidate: Candidate | null;
+		opening: number;
+	} | null>(null);
+	const openingCount = useRef(0);
 	const hasSnapshot = snapshot !== null;
+	const allCandidates =
+		linkedVenueCount === 2 ? (snapshot?.candidates ?? []) : [];
+	const candidates = query
+		? allCandidates.filter(
+				(candidate) =>
+					query.matchesCoin(candidate.coin) &&
+					query.matchesRate(
+						candidate.longVenue,
+						candidate.longHourlyPct,
+						candidate.longFundingMs,
+					) &&
+					query.matchesRate(
+						candidate.shortVenue,
+						candidate.shortHourlyPct,
+						candidate.shortFundingMs,
+					),
+			)
+		: [];
+
+	function openCalculator(
+		candidate: Candidate | null,
+		trigger: HTMLButtonElement,
+	) {
+		calculatorTrigger.current = trigger;
+		openingCount.current += 1;
+		setCalculator({ candidate, opening: openingCount.current });
+	}
+
+	function closeCalculator() {
+		setCalculator(null);
+		calculatorTrigger.current?.focus();
+	}
+
+	useEffect(() => {
+		if (linkedVenueCount < 2) {
+			setCalculator((current) => (current?.candidate ? null : current));
+		}
+	}, [linkedVenueCount]);
 
 	useEffect(() => {
 		if (editingKey) keyInput.current?.focus();
@@ -210,24 +238,29 @@ export function MarketPanel() {
 	}, []);
 
 	useEffect(() => {
-		if (!hasSnapshot || busy) return;
+		if (busy) return;
 		let active = true;
-		const timer = window.setInterval(async () => {
+		async function readSnapshot() {
 			try {
 				const saved = await invoke<Snapshot | null>("funding_snapshot");
-				if (active && saved) {
+				if (active) {
+					projectedVenueCount.current = linkedVenueCount;
 					setSnapshot(saved);
 					setClockError(false);
 				}
 			} catch {
 				if (active) setClockError(true);
 			}
-		}, 30_000);
+		}
+		if (projectedVenueCount.current !== linkedVenueCount) void readSnapshot();
+		const timer = hasSnapshot
+			? window.setInterval(readSnapshot, 30_000)
+			: undefined;
 		return () => {
 			active = false;
-			window.clearInterval(timer);
+			if (timer !== undefined) window.clearInterval(timer);
 		};
-	}, [hasSnapshot, busy]);
+	}, [hasSnapshot, busy, linkedVenueCount]);
 
 	async function checkKey() {
 		setBusy("check");
@@ -267,119 +300,229 @@ export function MarketPanel() {
 		}
 	}
 
+	async function refreshCatalog() {
+		setBusy("catalog");
+		setCatalogError("");
+		try {
+			setSnapshot(await invoke<Snapshot | null>("refresh_exchange_catalog"));
+			setClockError(false);
+		} catch (reason) {
+			setCatalogError(
+				typeof reason === "string" ? reason : "Биржи не ответили.",
+			);
+		} finally {
+			setBusy(null);
+		}
+	}
+
 	return (
-		<>
-			<section className="market" aria-labelledby="rates-title">
-				<div className="market-header">
-					<div>
-						<h2 id="rates-title">Ставки HookScreener</h2>
-						<p>
-							{configured === true
-								? "Ключ настроен"
-								: configured === false
-									? "Ключ не настроен"
-									: busy === "check"
-										? "Проверяем ключ…"
-										: "Состояние ключа неизвестно"}
-						</p>
-					</div>
+		<section className="market" aria-labelledby="rates-title">
+			<div className="market-header">
+				<div>
+					<h2 id="rates-title">Ставки HookScreener</h2>
+					<p>
+						{configured === true
+							? "Ключ настроен"
+							: configured === false
+								? "Ключ не настроен"
+								: busy === "check"
+									? "Проверяем ключ…"
+									: "Состояние ключа неизвестно"}
+					</p>
+				</div>
+				<div className="controls">
+					{!editingKey && (
+						<button
+							type="button"
+							className="secondary"
+							ref={keyTrigger}
+							disabled={busy !== null}
+							onClick={() => {
+								setKeySaved(false);
+								setEditingKey(true);
+							}}
+						>
+							{configured ? "Заменить ключ" : "Добавить ключ"}
+						</button>
+					)}
+					{configured ? (
+						<button
+							type="button"
+							disabled={editingKey || busy !== null}
+							onClick={refresh}
+						>
+							{busy === "refresh" ? "Получаем ставки…" : "Обновить ставки"}
+						</button>
+					) : (
+						<button
+							type="button"
+							disabled={editingKey || busy !== null}
+							onClick={checkKey}
+						>
+							Проверить ключ
+						</button>
+					)}
+				</div>
+			</div>
+			{editingKey && (
+				<form autoComplete="off" onSubmit={saveKey}>
+					<label htmlFor="hookscreener-key">Ключ API HookScreener</label>
 					<div className="controls">
-						{!editingKey && (
+						<input
+							id="hookscreener-key"
+							ref={keyInput}
+							type="password"
+							autoComplete="off"
+							spellCheck={false}
+							autoCapitalize="none"
+							readOnly={busy === "save"}
+							required
+							aria-describedby="key-storage"
+						/>
+						<button type="submit" disabled={busy !== null}>
+							{busy === "save" ? "Сохраняем…" : "Сохранить ключ"}
+						</button>
+						<button
+							type="button"
+							disabled={busy !== null}
+							onClick={closeKeyForm}
+						>
+							Отмена
+						</button>
+					</div>
+					<p id="key-storage">
+						Ключ сохраняется в защищённом хранилище текущего пользователя
+						Windows.
+					</p>
+					{saveError && (
+						<p role="alert">
+							Не удалось сохранить ключ. Проверьте значение и повторите попытку.
+						</p>
+					)}
+				</form>
+			)}
+			{keySaved && (
+				<p className="feedback" role="status">
+					Ключ сохранён.
+				</p>
+			)}
+			{checkError && <p role="alert">{checkError}</p>}
+			{refreshError && (
+				<p role="alert">
+					Не удалось обновить ставки. {refreshError}{" "}
+					{snapshot && "Показан предыдущий снимок."}
+				</p>
+			)}
+			{clockError && (
+				<p role="alert">Не удалось перепроверить свежесть данных.</p>
+			)}
+			<FilterControls
+				values={filters}
+				onChange={setFilters}
+				error={filterError}
+			/>
+			<section className="opportunities" aria-labelledby="opportunities-title">
+				<div className="section-heading">
+					<h2 id="opportunities-title">Мои связки · {candidates.length}</h2>
+					<div className="controls">
+						{linkedVenueCount === 2 && hasSnapshot && (
 							<button
 								type="button"
-								ref={keyTrigger}
-								disabled={busy !== null}
-								onClick={() => {
-									setKeySaved(false);
-									setEditingKey(true);
-								}}
+								className="secondary"
+								disabled={editingKey || busy !== null}
+								onClick={refreshCatalog}
 							>
-								{configured ? "Заменить ключ" : "Добавить ключ"}
+								{busy === "catalog"
+									? "Получаем инструменты…"
+									: "Обновить инструменты"}
 							</button>
 						)}
-						{configured ? (
-							<button
-								type="button"
-								disabled={editingKey || busy !== null}
-								onClick={refresh}
-							>
-								{busy === "refresh" ? "Получаем ставки…" : "Обновить ставки"}
-							</button>
-						) : (
-							<button
-								type="button"
-								disabled={editingKey || busy !== null}
-								onClick={checkKey}
-							>
-								Проверить ключ
-							</button>
-						)}
+						<button
+							type="button"
+							className="secondary"
+							aria-expanded={calculator?.candidate === null}
+							aria-controls={
+								calculator?.candidate === null ? "trade-calculator" : undefined
+							}
+							onClick={(event) => openCalculator(null, event.currentTarget)}
+						>
+							Учебный пример 100 USDT
+						</button>
 					</div>
 				</div>
-				{editingKey && (
-					<form autoComplete="off" onSubmit={saveKey}>
-						<label htmlFor="hookscreener-key">Ключ API HookScreener</label>
-						<div className="controls">
-							<input
-								id="hookscreener-key"
-								ref={keyInput}
-								type="password"
-								autoComplete="off"
-								spellCheck={false}
-								autoCapitalize="none"
-								readOnly={busy === "save"}
-								required
-								aria-describedby="key-storage"
-							/>
-							<button type="submit" disabled={busy !== null}>
-								{busy === "save" ? "Сохраняем…" : "Сохранить ключ"}
-							</button>
-							<button
-								type="button"
-								disabled={busy !== null}
-								onClick={closeKeyForm}
-							>
-								Отмена
-							</button>
-						</div>
-						<p id="key-storage">
-							Ключ сохраняется в защищённом хранилище текущего пользователя
-							Windows.
-						</p>
-						{saveError && (
-							<p role="alert">
-								Не удалось сохранить ключ. Проверьте значение и повторите
-								попытку.
+				{linkedVenueCount < 2 ? (
+					<p>
+						Для знакомства откройте учебный пример без ключей. Для поиска связок
+						привяжите ключи Bybit и OKX в разделе «Биржевые аккаунты».
+					</p>
+				) : !snapshot ? (
+					<p>Сначала получите снимок ставок HookScreener.</p>
+				) : !snapshot.catalogReady ? (
+					<p>
+						Обновите инструменты Bybit и OKX для сопоставления ставок BTC и ETH.
+					</p>
+				) : !query ? null : allCandidates.length === 0 ? (
+					<p>
+						В этом снимке нет связок BTC и ETH с сопоставимыми контрактами USDT.
+					</p>
+				) : candidates.length === 0 ? (
+					<p role="status">В снимке нет связок по выбранным фильтрам.</p>
+				) : (
+					<>
+						<CandidateTable
+							candidates={candidates}
+							selected={
+								calculator?.candidate
+									? candidateKey(calculator.candidate)
+									: null
+							}
+							onSelect={openCalculator}
+						/>
+						<details className="disclosure table-help">
+							<summary>Как читаются связки</summary>
+							<p>
+								Предварительные связки Paper по ставкам HookScreener. Из часовой
+								ставки Short вычитаем часовую ставку Long. Разница выражена в
+								процентных пунктах.
 							</p>
-						)}
-					</form>
+							<p>
+								Кнопка «Рассчитать» открывает проверку биржевых данных, объёмов
+								и маржи.
+							</p>
+						</details>
+					</>
 				)}
-				{keySaved && (
-					<p className="feedback" role="status">
-						Ключ сохранён.
+				{catalogError && (
+					<p role="alert">Не удалось обновить инструменты. {catalogError}</p>
+				)}
+				{linkedVenueCount === 2 && snapshot?.catalogIncomplete && (
+					<p role="status">
+						Часть спецификаций не загрузилась. Поиск использует проверенные
+						инструменты.
 					</p>
 				)}
-				{checkError && <p role="alert">{checkError}</p>}
-				{refreshError && (
-					<p role="alert">
-						Не удалось обновить ставки. {refreshError}{" "}
-						{snapshot && "Показан предыдущий снимок."}
-					</p>
-				)}
-				{clockError && (
-					<p role="alert">Не удалось перепроверить свежесть данных.</p>
-				)}
-				{snapshot && <RateTable snapshot={snapshot} />}
-				{configured && !snapshot && !refreshError && (
-					<p>Нажмите «Обновить ставки», чтобы получить снимок.</p>
+				{calculator && (
+					<TradeCalculator
+						key={calculator.opening}
+						candidate={calculator.candidate}
+						coin={calculator.candidate?.coin ?? "ETH"}
+						onClose={closeCalculator}
+					/>
 				)}
 			</section>
-			<section className="opportunities" aria-labelledby="opportunities-title">
-				<h2 id="opportunities-title">
-					Мои связки · {snapshot?.candidateCount ?? 0}
-				</h2>
-				<p>Нет добавленных бирж. Подключение аккаунтов появится в v0.3.</p>
-			</section>
-		</>
+			{snapshot && (
+				<section className="overview" aria-labelledby="overview-title">
+					<h3 id="overview-title">Обзор ставок</h3>
+					<RateTable
+						snapshot={snapshot}
+						query={query}
+						noConnectedVenues={filters.connectedOnly && linkedVenueCount === 0}
+					/>
+				</section>
+			)}
+			{configured && !snapshot && !refreshError && (
+				<p>Нажмите «Обновить ставки», чтобы получить снимок.</p>
+			)}
+		</section>
 	);
 }
